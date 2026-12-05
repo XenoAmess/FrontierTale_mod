@@ -1,6 +1,6 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
-using Cysharp.Threading.Tasks;
 using HarmonyLib;
 using Spine;
 using Spine.Unity;
@@ -18,20 +18,24 @@ namespace Vivhite
             BindingFlags.Instance | BindingFlags.Static;
         private const string HarmonyId = "xenoamess.frontiertale.vivhite";
         private static Harmony harmony;
-        private static VillagerObject profile;
+        private static ulong registeredNpcId;
         private static FollowerArt art;
         private static Action<MapVillager> sacrifice;
 
-        internal static void Install(VillagerObject data, FollowerArt artwork)
+        internal static void Install(ulong npcId, FollowerArt artwork)
         {
-            profile = data;
+            registeredNpcId = npcId;
             art = artwork;
             sacrifice = (Action<MapVillager>)Method(typeof(MapVillager), "Die").CreateDelegate(typeof(Action<MapVillager>));
             harmony = new Harmony(HarmonyId);
             DualWeapons.Install(harmony);
             WeaponSlotsUI.Install(harmony);
 
-            Prefix(typeof(MapVillager), nameof(MapVillager.CreateAccompanyAsync), nameof(UseVivhiteData),
+            Prefix(typeof(UserDataManager), "RestoreModVillagerAvailability", nameof(MigrateLegacyVillager),
+                typeof(HashSet<string>));
+            Prefix(typeof(UserDataManager), "InitializeAccompanyRecruitment", nameof(PrepareRecruitment),
+                typeof(VillagerData), typeof(NpcConfig), typeof(EnumConfig.EmployeeType?));
+            Prefix(typeof(MapVillager), nameof(MapVillager.CreateAccompanyAsync), nameof(PrepareEquipment),
                 typeof(VillagerData), typeof(bool), typeof(bool), typeof(GameObject), typeof(VillagerObject),
                 typeof(System.Threading.CancellationToken));
             Prefix(typeof(MapVillager), "GetAttackBlockReason", nameof(RequireEquippedWeapon));
@@ -48,12 +52,8 @@ namespace Vivhite
                 prefix: PatchMethod(nameof(HideFallbackWeapon)), postfix: PatchMethod(nameof(AnimateHeadDirection)));
             Prefix(typeof(CharacterSkin), nameof(CharacterSkin.ApplyCombinedSkin), nameof(RegisterHeadSkin),
                 typeof(Skeleton), typeof(string), typeof(string), typeof(string), typeof(string), typeof(string));
-            Prefix(typeof(LocalizationManager), nameof(LocalizationManager.GetText), nameof(Localize), typeof(string));
             harmony.Patch(Method(typeof(VillagerInfoUI), "ShowInfo", typeof(VillagerItem)),
                 postfix: PatchMethod(nameof(ShowVivhiteAge)));
-            Prefix(typeof(LoadUtils), nameof(LoadUtils.LoadSprite), nameof(LoadAvatar), typeof(string), typeof(string));
-            Prefix(typeof(LoadUtils), nameof(LoadUtils.LoadSpriteHaveCache), nameof(LoadAvatar), typeof(string), typeof(string));
-            Prefix(typeof(DialogueUI), "SwitchSpriteSmoothly", nameof(ShowPortrait), typeof(Image), typeof(string), typeof(float));
 
             foreach (Type bag in new[] { typeof(TakeBagUI), typeof(WarehouseUI), typeof(WildBagUI), typeof(SaleBoxUI) })
             {
@@ -71,21 +71,26 @@ namespace Vivhite
             harmony?.UnpatchAll(HarmonyId);
             harmony = null;
             art = null;
-            profile = null;
+            registeredNpcId = 0;
             sacrifice = null;
         }
 
         private static bool IsVivhite(VillagerData data) => DualWeapons.IsVivhite(data);
 
-        private static void UseVivhiteData(VillagerData data, ref VillagerObject actorData)
+        private static void MigrateLegacyVillager(UserDataManager __instance) =>
+            LegacyVillagerSave.Migrate(__instance.userData, registeredNpcId);
+
+        private static void PrepareRecruitment(VillagerData data, ref NpcConfig config)
         {
-            // The stock spawn path otherwise loads the asset by addressable key.
-            if (IsVivhite(data))
-            {
-                DualWeapons.EnsureSlots(data);
-                actorData = profile;
-            }
+            if (!IsVivhite(data))
+                return;
+            DualWeapons.EnsureSlots(data);
+            // The SDK inherits Mia's recruitment gift. Use a local config copy for this single recruit.
+            if (config.defaultCloth != 0)
+                config = new NpcConfig(config.connectExtraId) { defaultCloth = 0 };
         }
+
+        private static void PrepareEquipment(VillagerData data) => DualWeapons.EnsureSlots(data);
 
         private static bool RequireEquippedWeapon(MapVillager __instance, ref string __result, bool ___usingDefaultWeapon)
         {
@@ -202,62 +207,8 @@ namespace Vivhite
         private static void ShowVivhiteAge(VillagerItem item, TextMeshProUGUI ___text_ageValue)
         {
             if (IsVivhite(item?.data?.villagerData))
-                ___text_ageValue.text = LocalizationManager.Instance.GetText(VivhiteMod.AgeKey);
-        }
-
-        private static bool Localize(LocalizationManager __instance, string key, ref string __result)
-        {
-            bool english = __instance.CurrentLanguage == GameLanguage.English;
-            switch (key)
-            {
-                case VivhiteMod.NameKey:
-                    __result = english ? "Vivhite" : "白绮";
-                    break;
-                case VivhiteMod.DescriptionKey:
-                    __result = english ? "Genius magical girl" : "超天才魔法少女";
-                    break;
-                case VivhiteMod.AbilityKey:
-                    __result = english
-                        ? "Genius magical girl. 50% base life steal restores HP first, then shield. 50 base luck. Can use both weapons at once without spending ammunition, mana, or durability. While following and alive, sacrifices herself when the player takes lethal damage and transfers her remaining HP."
-                        : "超天才魔法少女。基础吸血 50%，先回复生命，满血后溢出的吸血回复护盾。基础幸运 50。可同时使用两把武器，攻击不消耗弹药、魔力或武器耐久。跟随且存活时，可牺牲自己替主角承受致命伤，并转移剩余生命。";
-                    break;
-                case VivhiteMod.QuoteKey:
-                    __result = "……麻烦死了";
-                    break;
-                case VivhiteMod.AgeKey:
-                    __result = english ? "Forever 17" : "永远的17岁";
-                    break;
-                case VivhiteMod.RaceKey:
-                    __result = english ? "Magical Girl" : "魔法少女";
-                    break;
-                case VivhiteMod.SignKey:
-                    __result = english ? "Gemini" : "双子座";
-                    break;
-                default:
-                    return true;
-            }
-            return false;
-        }
-
-        private static bool LoadAvatar(string spriteName, ref Sprite __result)
-        {
-            if (spriteName != VivhiteMod.AvatarAsset)
-                return true;
-            __result = art.Avatar;
-            return false;
-        }
-
-        private static bool ShowPortrait(Image targetImage, string assetPath)
-        {
-            if (assetPath != VivhiteMod.PortraitAsset)
-                return true;
-            if (targetImage != null)
-            {
-                targetImage.sprite = art.Portrait;
-                targetImage.color = Color.white;
-                targetImage.gameObject.SetActive(true);
-            }
-            return false;
+                ___text_ageValue.text = LocalizationManager.Instance.CurrentLanguage == GameLanguage.English
+                    ? "Forever 17" : "永远的17岁";
         }
 
         private static bool CurrentFollowerIsVivhite() =>

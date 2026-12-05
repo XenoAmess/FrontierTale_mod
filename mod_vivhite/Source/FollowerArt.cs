@@ -26,15 +26,10 @@ namespace Vivhite
         private readonly Texture2D frontCape;
         private readonly Texture2D backCape;
 
-        internal Sprite Avatar { get; }
-        internal Sprite Portrait { get; }
-
         internal FollowerArt(string folder)
         {
             try
             {
-                Avatar = ReadSprite(folder, "avatar.png");
-                Portrait = ReadSprite(folder, "portrait.png");
                 frontHead = ReadTexture(folder, "head-front.png");
                 backHead = ReadTexture(folder, "head-back.png");
                 frontCape = ReadTexture(folder, "cape-front.png");
@@ -57,16 +52,6 @@ namespace Vivhite
             texture.wrapMode = UnityEngine.TextureWrapMode.Clamp;
             texture.filterMode = FilterMode.Bilinear;
             return texture;
-        }
-
-        private Sprite ReadSprite(string folder, string name)
-        {
-            Texture2D texture = ReadTexture(folder, name);
-            var sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height),
-                new Vector2(0.5f, 0.5f), 100, 0, SpriteMeshType.FullRect);
-            sprite.name = "Vivhite/" + name;
-            allocated.Add(sprite);
-            return sprite;
         }
 
         internal string GetHeadSkin(Skeleton skeleton)

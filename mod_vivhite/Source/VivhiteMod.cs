@@ -1,56 +1,80 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using FrontierTale.Modding;
-using Newtonsoft.Json.Linq;
 using UnityEngine;
 using V;
-using V.Framework;
 
 namespace Vivhite
 {
     public sealed class VivhiteMod : GameMod
     {
-        internal const ulong NpcId = 928700010;
-        private const ulong ExtraId = 928700020;
-        private const ulong DialogueId = 928700030;
-        private const ulong MiaId = 29000010;
-        internal const string DataAsset = "VivhiteFollowerData";
+        private const string VillagerId = "vivhite";
+        internal const string FullVillagerId = "xenoamess.vivhite:" + VillagerId;
         internal const string HeadSkin = "Head_Vivhite";
-        internal const string AvatarAsset = "VivhiteAvatar";
-        internal const string PortraitAsset = "VivhitePortrait";
-        internal const string NameKey = "xenoamess.vivhite.name";
-        internal const string DescriptionKey = "xenoamess.vivhite.description";
-        internal const string AbilityKey = "xenoamess.vivhite.ability";
-        internal const string QuoteKey = "xenoamess.vivhite.quote";
-        internal const string AgeKey = "xenoamess.vivhite.age";
-        internal const string RaceKey = "xenoamess.vivhite.race";
-        internal const string SignKey = "xenoamess.vivhite.sign";
 
-        private Dictionary<string, Dictionary<ulong, JObject>> tables;
-        private Dictionary<string, VillagerObject> characterAssets;
-        private readonly List<(string table, ulong id)> registeredRows = new List<(string, ulong)>();
-        private VillagerObject profile;
+        private ModContext context;
+        private string registeredVillagerId;
         private FollowerArt art;
         private WindowIcon windowIcon;
-        private UserData seenSave;
-        private bool active;
+        private Task<ModVillagerUnlockResult> pendingUnlock;
+        private UserData pendingSave;
+        private UserData unlockedSave;
+        private float nextUnlockCheck;
 
         public override void Load(ModContext context)
         {
             LoadHarmony();
             try
             {
+                this.context = context;
+                registeredVillagerId = context.RegisterVillager(new ModVillagerDefinition
+                {
+                    Id = VillagerId,
+                    TemplateNpcId = 29000010,
+                    Name = "白绮",
+                    Description = "超天才魔法少女",
+                    Race = "魔法少女",
+                    Sign = "双子座",
+                    Age = 17,
+                    Personality = "INTJ",
+                    AbilityDescription = "超天才魔法少女。基础吸血 50%，先回复生命，满血后溢出的吸血回复护盾。基础幸运 50。可同时使用两把武器，攻击不消耗弹药、魔力或武器耐久。跟随且存活时，可牺牲自己替主角承受致命伤，并转移剩余生命。",
+                    DailyDialogue = "……麻烦死了",
+                    HirePrice = 0,
+                    Avatar = "avatar.png",
+                    Portrait = "portrait.png",
+                    Translations = new Dictionary<string, ModVillagerTranslation>
+                    {
+                        ["en_US"] = new ModVillagerTranslation
+                        {
+                            Name = "Vivhite",
+                            Description = "Genius magical girl",
+                            Race = "Magical Girl",
+                            Sign = "Gemini",
+                            AbilityDescription = "Genius magical girl. 50% base life steal restores HP first, then shield. 50 base luck. Can use both weapons at once without spending ammunition, mana, or durability. While following and alive, sacrifices herself when the player takes lethal damage and transfers her remaining HP."
+                        }
+                    }
+                });
+
+                // The SDK owns this copy of Mia's profile. These gameplay fields are not in ModVillagerDefinition.
+                var profile = LoadUtils.LoadAssetSync<VillagerObject>("mod-villager:" + registeredVillagerId)
+                    ?? throw new InvalidDataException("The registered Vivhite profile could not be loaded.");
+                profile.defaultWeaponID = 0;
+                profile.headSkin = HeadSkin;
+                profile.clothingSkin = "Cloth_NvWuDouPeng";
+                profile.freeArrowAmmo = true;
+                profile.leechValue = 50f;
+                profile.luckyValue = 50f;
+                profile.buffID = 0;
+
                 art = new FollowerArt(context.Folder);
-                RegisterCharacter();
-                InstallPatches();
+                InstallPatches(profile.npcID);
                 windowIcon = WindowIcon.CreateForPlayer(context.Folder);
                 windowIcon?.Update();
-                active = true;
-                Debug.Log("[Vivhite] Loaded");
+                Debug.Log("[Vivhite] Registered " + registeredVillagerId);
             }
             catch
             {
@@ -72,143 +96,52 @@ namespace Vivhite
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void InstallPatches() => FollowerPatches.Install(profile, art);
+        private void InstallPatches(ulong npcId) => FollowerPatches.Install(npcId, art);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RemovePatches() => FollowerPatches.Remove();
 
-        private void RegisterCharacter()
-        {
-            const BindingFlags fields = BindingFlags.Static | BindingFlags.NonPublic;
-            Type store = typeof(ConfigDataStore);
-            tables = (Dictionary<string, Dictionary<ulong, JObject>>)store.GetField("configStore", fields)?.GetValue(null)
-                ?? throw new MissingFieldException(store.FullName, "configStore");
-            characterAssets = (Dictionary<string, VillagerObject>)store.GetField("villiger_cfg_store", fields)?.GetValue(null)
-                ?? throw new MissingFieldException(store.FullName, "villiger_cfg_store");
-
-            JObject miaNpc = tables["NpcConfig"][MiaId];
-            JObject miaExtra = tables["NPCExtraConfig"][miaNpc.Value<ulong>("connectExtraId")];
-            string miaAssetName = miaExtra.Value<string>("prefab");
-            VillagerObject mia = LoadUtils.LoadAssetSync<VillagerObject>(miaAssetName)
-                ?? throw new InvalidDataException("Could not load Mia's base attributes.");
-            try
-            {
-                profile = UnityEngine.Object.Instantiate(mia);
-            }
-            finally
-            {
-                LoadUtils.RecycleAsset(mia);
-            }
-
-            profile.name = DataAsset;
-            profile.npcID = NpcId;
-            profile.defaultWeaponID = 0;
-            profile.headSkin = HeadSkin;
-            profile.clothingSkin = "Cloth_NvWuDouPeng";
-            profile.freeArrowAmmo = true;
-            profile.leechValue = 50f;
-            profile.luckyValue = 50f;
-            profile.buffID = 0;
-            characterAssets.Add(DataAsset, profile);
-
-            var extra = (JObject)miaExtra.DeepClone();
-            extra["configID"] = ExtraId;
-            extra["nameKey"] = NameKey;
-            extra["descriptionKey"] = DescriptionKey;
-            extra["powerStringKey"] = AbilityKey;
-            extra["prefab"] = DataAsset;
-            extra["illustration"] = PortraitAsset;
-            extra["personality"] = "INTJ";
-            extra["isEmployee"] = true;
-            extra["price"] = 0;
-            extra["defaultCloth"] = 0;
-            extra["raceKey"] = RaceKey;
-            extra["signKey"] = SignKey;
-            extra["age"] = 17;
-            AddRow("NPCExtraConfig", ExtraId, extra);
-
-            AddRow("NpcConfig", NpcId, new JObject
-            {
-                ["configID"] = NpcId,
-                ["nameKey"] = NameKey,
-                ["connectExtraId"] = ExtraId,
-                ["headIcon"] = AvatarAsset,
-                ["dialogueIdentityID"] = 0
-            });
-            AddRow("NPCDialogConfig", DialogueId, new JObject
-            {
-                ["configID"] = DialogueId,
-                ["speakerID"] = NpcId,
-                ["npcId"] = NpcId,
-                ["repeatType"] = 3,
-                ["dayRange"] = "1,0",
-                ["type"] = 0,
-                ["contentKey"] = QuoteKey,
-                ["charaPic1"] = PortraitAsset
-            });
-            NPCDailyDialogueManager.Instance.InitializeConfigurations(
-                ConfigDataStore.GetAllDataLimit<NPCDialogConfig>("NPCDialogConfig", "configID", value => value != null));
-        }
-
-        private void AddRow(string table, ulong id, JObject row)
-        {
-            tables[table].Add(id, row);
-            registeredRows.Add((table, id));
-        }
-
         public override void OnFrame()
         {
-            if (!active)
-                return;
             windowIcon?.Update();
-            if (!UserDataManager.IsActive())
-                return;
-
-            UserDataManager manager = UserDataManager.Instance;
-            UserData save = manager.userData;
-            if (save == null || save == seenSave || manager.IsApplyingSaveData ||
-                save.customHomeData?.totalVilligers == null || RegionManager.instance == null ||
-                RegionManager.instance.mainUI == null || !CharacterCore.IsActive() || CharacterCore.Instance.c_ctrl == null)
-                return;
-
-            VillagerData candidate = save.customHomeData.totalVilligers.Values.FirstOrDefault(DualWeapons.IsVivhite);
-            if (candidate == null)
+            if (pendingUnlock != null)
             {
-                // The native constructor allocates independent, empty equipment slots in the save.
-                candidate = manager.InitAccompanyData(DataAsset).GetAwaiter().GetResult();
-                candidate.employeeType = EnumConfig.EmployeeType.Unhired;
-                NPCDailyDialogueManager.Instance.RecordRecruitment(candidate);
+                if (!pendingUnlock.IsCompleted)
+                    return;
+
+                ModVillagerUnlockResult result = pendingUnlock.GetAwaiter().GetResult();
+                pendingUnlock = null;
+                if (result == ModVillagerUnlockResult.UnknownVillager)
+                    throw new InvalidOperationException("Vivhite was not registered: " + registeredVillagerId);
+                if (result == ModVillagerUnlockResult.Unlocked || result == ModVillagerUnlockResult.AlreadyUnlocked)
+                    unlockedSave = pendingSave;
+                pendingSave = null;
             }
-            DualWeapons.EnsureSlots(candidate);
-            seenSave = save;
+
+            if (!UserDataManager.IsActive() || Time.unscaledTime < nextUnlockCheck)
+                return;
+
+            UserData save = UserDataManager.Instance.userData;
+            if (save == null || save == unlockedSave)
+                return;
+
+            nextUnlockCheck = Time.unscaledTime + 1f;
+            pendingSave = save;
+            pendingUnlock = context.UnlockVillagerAsync(registeredVillagerId);
         }
 
         public override void Unload()
         {
-            if (active || profile != null)
+            if (art != null)
                 RemovePatches();
-            active = false;
-            seenSave = null;
-            windowIcon?.Dispose();
-            windowIcon = null;
-
-            foreach ((string table, ulong id) in registeredRows)
-                tables[table].Remove(id);
-            if (registeredRows.Count > 0 && NPCDailyDialogueManager.IsActive())
-            {
-                NPCDailyDialogueManager.Instance.InitializeConfigurations(
-                    ConfigDataStore.GetAllDataLimit<NPCDialogConfig>("NPCDialogConfig", "configID", value => value != null));
-            }
-            registeredRows.Clear();
-            if (profile != null)
-            {
-                if (characterAssets.TryGetValue(DataAsset, out VillagerObject cached) && cached == profile)
-                    characterAssets.Remove(DataAsset);
-                UnityEngine.Object.Destroy(profile);
-                profile = null;
-            }
             art?.Dispose();
             art = null;
+            windowIcon?.Dispose();
+            windowIcon = null;
+            pendingUnlock = null;
+            pendingSave = null;
+            unlockedSave = null;
+            context = null;
         }
     }
 }

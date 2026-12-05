@@ -56,7 +56,7 @@ namespace Vivhite
             internal bool Ready => Valid && Item.remainCd <= 0f;
         }
 
-        internal static bool IsVivhite(VillagerData data) => data?.npcID == VivhiteMod.NpcId;
+        internal static bool IsVivhite(VillagerData data) => data?.modVillagerId == VivhiteMod.FullVillagerId;
 
         internal static void EnsureSlots(VillagerData data)
         {
