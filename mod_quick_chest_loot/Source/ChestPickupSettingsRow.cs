@@ -20,11 +20,15 @@ namespace QuickChestLoot
         private IDictionary visibility;
         private object gameplayPage;
         private object itemKey;
+        private object registeredView;
+        private ChestPickupToggleButton toggle;
         private UIHoverButton restoreDefaults;
+        private Image highlight;
         private TMP_Text caption;
         private TMP_Text value;
         private GameLanguage? displayedLanguage;
         private bool displayedPickup;
+        private bool needsBinding;
         private Func<bool> read;
         private Action<bool> save;
 
@@ -41,26 +45,23 @@ namespace QuickChestLoot
             component.read = read;
             component.save = save;
 
-            var highlight = CopyImage(row, template.Find("autoPickRaritySelect1").GetComponent<Image>(), "Highlight");
-            highlight.raycastTarget = false;
+            component.highlight = CopyImage(row, template.Find("autoPickRaritySelect1").GetComponent<Image>(), "Highlight");
+            component.highlight.raycastTarget = false;
             component.caption = CopyText(row, template.Find("autoPickRarityTxt").GetComponent<TMP_Text>(), "Caption");
             var optionTemplate = template.Find("autoPickRaritySelectBg");
             var buttonImage = CopyImage(row, optionTemplate.GetComponent<Image>(), "PickupToggle");
             buttonImage.raycastTarget = true;
             component.value = CopyText(buttonImage.transform, optionTemplate.Find("autoPickRaritySelectTxt").GetComponent<TMP_Text>(), "Value");
-            var button = buttonImage.gameObject.AddComponent<ChestPickupToggleButton>();
-            button.targetGraphic = buttonImage;
-            component.Register(buttonImage, highlight);
-            button.onClick.AddListener(() => component.SetPickup(!read()));
-            button.SetChoice = component.SetPickup;
-
+            component.toggle = buttonImage.gameObject.AddComponent<ChestPickupToggleButton>();
+            component.toggle.targetGraphic = buttonImage;
+            component.toggle.SetChoice = component.SetPickup;
             component.restoreDefaults = owner.transform.Find("Content/BottomBtns/restoreDefaultNode/restoreDefaultBtn").GetComponent<UIHoverButton>();
-            component.restoreDefaults.onClick.AddListener(component.RestoreDefault);
+            component.BindControls();
             component.RefreshText();
             component.SyncNavigation();
         }
 
-        private void Register(Image button, Image highlight)
+        private void Register()
         {
             Type type = typeof(SettingNode);
             pages = (IDictionary)type.GetField("pageItems", Private).GetValue(owner);
@@ -72,11 +73,30 @@ namespace QuickChestLoot
             while (views.Contains(Enum.ToObject(itemType, slot)))
                 slot--;
             itemKey = Enum.ToObject(itemType, slot);
-            type.GetMethod("RegisterItem", Private).Invoke(owner, new object[] { itemKey, (RectTransform)transform, button, highlight });
+            type.GetMethod("RegisterItem", Private).Invoke(owner, new object[] { itemKey, (RectTransform)transform, toggle.image, highlight });
+            registeredView = views[itemKey];
+        }
+
+        private bool HasRegisteredView() => itemKey != null && ReferenceEquals(views[itemKey], registeredView);
+
+        private void OnEnable() => needsBinding = true;
+
+        private void BindControls()
+        {
+            if (!HasRegisteredView())
+                Register();
+            toggle.onClick.RemoveListener(TogglePickup);
+            toggle.onClick.AddListener(TogglePickup);
+            restoreDefaults.onClick.RemoveListener(RestoreDefault);
+            restoreDefaults.onClick.AddListener(RestoreDefault);
+            needsBinding = false;
         }
 
         private void Update()
         {
+            // Reopening a pooled settings panel can rebuild its views and clear button listeners.
+            if (needsBinding || !HasRegisteredView())
+                BindControls();
             SyncNavigation();
             if (displayedLanguage != LocalizationManager.Instance.CurrentLanguage || displayedPickup != read())
                 RefreshText();
@@ -85,13 +105,14 @@ namespace QuickChestLoot
         private void SyncNavigation()
         {
             // The host replaces the gameplay list when the settings open or the input device changes.
-            var items = (IList)pages[gameplayPage];
-            if (items.Contains(itemKey))
+            if (!(pages[gameplayPage] is IList items) || items.Contains(itemKey))
                 return;
 
             items.Add(itemKey);
             owner.ConfigureGamepadNavigation();
         }
+
+        private void TogglePickup() => SetPickup(!read());
 
         private void SetPickup(bool enabled)
         {
@@ -127,10 +148,10 @@ namespace QuickChestLoot
         {
             if (restoreDefaults != null)
                 restoreDefaults.onClick.RemoveListener(RestoreDefault);
-            if (owner == null || itemKey == null)
+            if (owner == null || !HasRegisteredView())
                 return;
 
-            ((IList)pages[gameplayPage]).Remove(itemKey);
+            (pages[gameplayPage] as IList)?.Remove(itemKey);
             views.Remove(itemKey);
             visibility.Remove(itemKey);
             if (owner.isActiveAndEnabled)

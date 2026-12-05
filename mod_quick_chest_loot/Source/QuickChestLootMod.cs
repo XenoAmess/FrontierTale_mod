@@ -16,6 +16,7 @@ namespace QuickChestLoot
         private const int CoinType = 7;
         private const string AutomaticPickupPreference = "frontiertale.quick-chest-loot.automatic-pickup";
         private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        private const BindingFlags NativeMethods = PrivateInstance | BindingFlags.Static;
 
         private FieldInfo searchCoroutine;
         private FieldInfo pickSlots;
@@ -29,8 +30,8 @@ namespace QuickChestLoot
         private Func<WildBagUI, BagItem, bool> takeItem;
         private Func<WildBagUI, bool> itemInteractionBlocked;
         private Action showBagFullWarning;
-        private Func<UserDataManager, int, ulong, int> maxStackCount;
-        private Func<UserDataManager, List<CommonData>, ulong, int, bool> hasReceiveSpace;
+        private Func<int, ulong, int> maxStackCount;
+        private Func<UserDataManager, List<CommonData>, ulong, int, bool, bool> hasReceiveSpace;
 
         private List<BagItem> activePickSlots;
         private ModContext context;
@@ -55,13 +56,11 @@ namespace QuickChestLoot
             resetUnlockVisuals = Bind<Action<UnlockingUI>>(typeof(UnlockingUI), "ResetVisualState");
             takeItem = Bind<Func<WildBagUI, BagItem, bool>>(typeof(WildBagUI), "TakeCurrentPickItem", typeof(BagItem));
             itemInteractionBlocked = Bind<Func<WildBagUI, bool>>(typeof(WildBagUI), "get_IsItemInfoBlocked");
-            MethodInfo warning = typeof(WildBagUI).GetMethod("ShowBagFullWarning", BindingFlags.Static | BindingFlags.NonPublic)
-                ?? throw new MissingMethodException(typeof(WildBagUI).FullName, "ShowBagFullWarning");
-            showBagFullWarning = (Action)warning.CreateDelegate(typeof(Action));
-            maxStackCount = Bind<Func<UserDataManager, int, ulong, int>>(typeof(UserDataManager),
+            showBagFullWarning = Bind<Action>(typeof(WildBagUI), "ShowBagFullWarning");
+            maxStackCount = Bind<Func<int, ulong, int>>(typeof(UserDataManager),
                 "GetItemMaxStackCount", typeof(int), typeof(ulong));
-            hasReceiveSpace = Bind<Func<UserDataManager, List<CommonData>, ulong, int, bool>>(typeof(UserDataManager),
-                "HasItemReceiveSpace", typeof(List<CommonData>), typeof(ulong), typeof(int));
+            hasReceiveSpace = Bind<Func<UserDataManager, List<CommonData>, ulong, int, bool, bool>>(typeof(UserDataManager),
+                "HasItemReceiveSpace", typeof(List<CommonData>), typeof(ulong), typeof(int), typeof(bool));
 
             Canvas.preWillRenderCanvases += RevealBeforeRender;
             Debug.Log("[QuickChestLoot] Loaded");
@@ -155,6 +154,7 @@ namespace QuickChestLoot
                 return;
 
             var inventory = UserDataManager.Instance;
+            bool allowNewSlot = inventory.CheckRemainBagSlot() >= 0;
             bool hasUnfittingItem = false;
             foreach (BagItem slot in slots)
             {
@@ -163,11 +163,15 @@ namespace QuickChestLoot
 
                 CommonData item = slot.data;
                 // Match the chest's GainItem path, including partial stacks and wallet coins.
-                if (item.type != CoinType && !hasReceiveSpace(inventory, inventory.userData.takeBag,
-                    item.configID, maxStackCount(inventory, item.type, item.configID)))
+                if (item.type != CoinType)
                 {
-                    hasUnfittingItem = true;
-                    continue;
+                    int stackLimit = maxStackCount(item.type, item.configID);
+                    if (stackLimit <= 0 || !hasReceiveSpace(inventory, inventory.userData.takeBag,
+                        item.configID, stackLimit, allowNewSlot))
+                    {
+                        hasUnfittingItem = true;
+                        continue;
+                    }
                 }
 
                 finished = !takeItem(chest, slot);
@@ -220,7 +224,7 @@ namespace QuickChestLoot
 
         private static T Bind<T>(Type owner, string name, params Type[] parameters) where T : Delegate
         {
-            MethodInfo method = owner.GetMethod(name, PrivateInstance, null, parameters, null)
+            MethodInfo method = owner.GetMethod(name, NativeMethods, null, parameters, null)
                 ?? throw new MissingMethodException(owner.FullName, name);
             return (T)method.CreateDelegate(typeof(T));
         }
